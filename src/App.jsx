@@ -1,4 +1,4 @@
-te } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Scissors,
   Video,
