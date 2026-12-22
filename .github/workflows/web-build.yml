@@ -1,14 +1,27 @@
 
-name: ClipSpark 2.0 Web Build
+name: ClipSpark 2.0 Web Deployment
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
 
 jobs:
-  build:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
     runs-on: ubuntu-latest
 
     steps:
@@ -19,7 +32,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          
 
       - name: Install dependencies
         run: npm install
@@ -27,10 +39,16 @@ jobs:
       - name: Build website
         run: npm run build
 
-      - name: Upload website
-        uses: actions/upload-artifact@v4
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload website files
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: ClipSpark-2.0-Web
-          path: dist/
-          if-no-files-found: error
+          path: ./dist
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
+        
           
