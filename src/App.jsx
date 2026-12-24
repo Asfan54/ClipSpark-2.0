@@ -1,242 +1,144 @@
 
 import React, { useEffect, useRef, useState } from 'react';
-import { FFmpeg } from '@ffmpeg/ffmpeg';
-import { fetchFile, toBlobURL } from '@ffmpeg/util';
 import {
-  Scissors, Video, Upload, Sparkles, Link,
-  Captions, Download, Settings, Zap, Film,
-  MonitorPlay
+  Scissors, Video, Upload, Sparkles, Download,
+  Film, MonitorPlay, LoaderCircle
 } from 'lucide-react';
-
 import './style.css';
 
-let engine = null;
-let engineLoading = null;
-
-async function loadEngine(setStatus) {
-  if (engine) return engine;
-  if (engineLoading) return engineLoading;
-
-  engineLoading = (async () => {
-    setStatus('Loading video engine...');
-
-    const ffmpeg = new FFmpeg();
-
-    ffmpeg.on('log', ({ message }) => {
-      console.log('FFmpeg:', message);
-    });
-
-    const baseURL =
-      'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd';
-
-    await ffmpeg.load({
-      coreURL: await toBlobURL(
-        `${baseURL}/ffmpeg-core.js`,
-        'text/javascript'
-      ),
-      wasmURL: await toBlobURL(
-        `${baseURL}/ffmpeg-core.wasm`,
-        'application/wasm'
-      )
-    });
-
-    engine = ffmpeg;
-    return ffmpeg;
-  })();
-
-  try {
-    return await engineLoading;
-  } catch (error) {
-    engineLoading = null;
-    throw error;
-  }
-}
-
-async function makeClips({
-  file,
-  duration,
-  count,
-  clipLength,
-  format,
-  setProgress,
-  setStatus
-}) {
-  const ffmpeg = await loadEngine(setStatus);
-
-  setStatus('Loading your video...');
-  await ffmpeg.writeFile('input.mp4', await fetchFile(file));
-
-  const actualLength = Math.min(clipLength, duration);
-
-  // Avoid producing duplicate clips.
-  const actualCount = Math.min(
-    count,
-    Math.max(1, Math.floor(duration / actualLength))
-  );
-
-  const maxStart = Math.max(0, duration - actualLength);
-
-  const dimensions = {
-    '9:16': '720:1280',
-    '16:9': '1280:720',
-    '1:1': '1080:1080'
-  };
-
-  const [width, height] = dimensions[format].split(':');
-
-  const output = [];
-
-  try {
-    for (let i = 0; i < actualCount; i++) {
-      const start = actualCount === 1
-        ? 0
-        : maxStart * i / (actualCount - 1);
-
-      const filename = `clip-${i + 1}.mp4`;
-
-      setStatus(`Creating clip ${i + 1} of ${actualCount}...`);
-
-      const filter =
-        `scale=${width}:${height}:force_original_aspect_ratio=increase,` +
-        `crop=${width}:${height}`;
-
-      await ffmpeg.exec([
-        '-ss', start.toFixed(2),
-        '-i', 'input.mp4',
-        '-t', actualLength.toString(),
-        '-map', '0:v:0',
-        '-map', '0:a:0?',
-        '-vf', filter,
-        '-c:v', 'libx264',
-        '-preset', 'ultrafast',
-        '-crf', '23',
-        '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-movflags', '+faststart',
-        '-y', filename
-      ]);
-
-      const data = await ffmpeg.readFile(filename);
-
-      const blob = new Blob([data], {
-        type: 'video/mp4'
-      });
-
-      output.push({
-        name: `ClipSpark-${i + 1}.mp4`,
-        blob,
-        url: URL.createObjectURL(blob)
-      });
-
-      await ffmpeg.deleteFile(filename);
-
-      setProgress(Math.round(
-        ((i + 1) / actualCount) * 100
-      ));
-    }
-  } finally {
-    await ffmpeg.deleteFile('input.mp4').catch(() => {});
-  }
-
-  return output;
-}
+const API = 'https://clipspark-backend-0m0n.onrender.com';
 
 export default function App() {
   const [video, setVideo] = useState(null);
-  const [duration, setDuration] = useState(0);
-  const [clipCount, setClipCount] = useState('3');
-  const [clipLength, setClipLength] = useState('10');
-  const [format, setFormat] = useState('9:16');
-  const [captions, setCaptions] = useState(true);
+  const [preview, setPreview] = useState('');
   const [clips, setClips] = useState([]);
   const [progress, setProgress] = useState(0);
   const [processing, setProcessing] = useState(false);
   const [status, setStatus] = useState('Ready to create');
-
-  const videoRef = useRef(null);
+  const [jobId, setJobId] = useState('');
+  const previewRef = useRef('');
 
   useEffect(() => {
     return () => {
-      if (video?.preview) {
-        URL.revokeObjectURL(video.preview);
+      if (previewRef.current) {
+        URL.revokeObjectURL(previewRef.current);
       }
-      clips.forEach(clip => URL.revokeObjectURL(clip.url));
     };
-  }, [video, clips]);
+  }, []);
 
   function handleUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
 
     if (!file.type.startsWith('video/')) {
-      setStatus('Please select a valid video file.');
+      setStatus('Please select a valid video.');
       return;
     }
 
-    if (video?.preview) {
-      URL.revokeObjectURL(video.preview);
+    if (previewRef.current) {
+      URL.revokeObjectURL(previewRef.current);
     }
 
-    clips.forEach(clip => URL.revokeObjectURL(clip.url));
+    const url = URL.createObjectURL(file);
+    previewRef.current = url;
 
+    setVideo(file);
+    setPreview(url);
     setClips([]);
     setProgress(0);
-    setDuration(0);
-
-    setVideo({
-      file,
-      name: file.name,
-      preview: URL.createObjectURL(file)
-    });
-
-    setStatus('Video selected. Loading details...');
+    setJobId('');
+    setStatus('Video selected. Ready to upload.');
   }
 
   async function handleGenerate() {
     if (!video || processing) {
-      setStatus('Please upload a video first.');
-      return;
-    }
-
-    const mediaDuration = videoRef.current?.duration || duration;
-
-    if (!Number.isFinite(mediaDuration) || mediaDuration <= 0) {
-      setStatus('Wait for the video to finish loading.');
-      return;
-    }
-
-    if (mediaDuration < Number(clipLength)) {
-      setStatus(
-        'Video is shorter than the selected clip duration. Choose a shorter duration.'
-      );
+      setStatus('Please select a video first.');
       return;
     }
 
     setProcessing(true);
     setProgress(0);
-
-    clips.forEach(clip => URL.revokeObjectURL(clip.url));
     setClips([]);
+    setJobId('');
 
     try {
-      const result = await makeClips({
-        file: video.file,
-        duration: mediaDuration,
-        count: Number(clipCount),
-        clipLength: Number(clipLength),
-        format,
-        setProgress,
-        setStatus
+      setStatus('Uploading video to ClipSpark server...');
+
+      const form = new FormData();
+      form.append('file', video);
+
+      const uploadResponse = await fetch(`${API}/upload`, {
+        method: 'POST',
+        body: form
       });
 
-      setClips(result);
-      setStatus(`Successfully created ${result.length} MP4 clips!`);
+      if (!uploadResponse.ok) {
+        throw new Error(`Upload failed: ${uploadResponse.status}`);
+      }
+
+      const uploadData = await uploadResponse.json();
+
+      if (!uploadData.job_id) {
+        throw new Error('Server did not return a job ID.');
+      }
+
+      const id = uploadData.job_id;
+      setJobId(id);
+      setStatus('Upload complete. Processing your video...');
+
+      let completed = false;
+
+      for (let attempt = 0; attempt < 180; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+
+        const response = await fetch(
+          `${API}/jobs/${encodeURIComponent(id)}`
+        );
+
+        if (!response.ok) {
+          throw new Error('Could not check processing status.');
+        }
+
+        const data = await response.json();
+
+        setProgress(
+          Math.max(0, Math.min(100, Number(data.progress) || 0))
+        );
+
+        if (data.status === 'completed') {
+          const results = (data.clips || []).map((clip, index) => ({
+            name: clip.name || `clip-${index + 1}.mp4`,
+            url: new URL(clip.url, API).href
+          }));
+
+          if (results.length === 0) {
+            throw new Error('Processing finished, but no clips were returned.');
+          }
+
+          setClips(results);
+          setProgress(100);
+          setStatus(`Successfully created ${results.length} MP4 clips!`);
+          completed = true;
+          break;
+        }
+
+        if (data.status === 'failed' || data.status === 'error') {
+          throw new Error(data.message || 'Video processing failed.');
+        }
+
+        setStatus(
+          data.status === 'checking'
+            ? 'Creating your video clips...'
+            : 'Your video is in the processing queue...'
+        );
+      }
+
+      if (!completed) {
+        throw new Error('Processing is taking too long. Check again later.');
+      }
     } catch (error) {
       console.error(error);
-      setStatus(
-        'Video processing failed. Try a smaller MP4 and reload the page.'
-      );
+      setStatus(error.message || 'Something went wrong. Please try again.');
     } finally {
       setProcessing(false);
     }
@@ -246,12 +148,9 @@ export default function App() {
     <div className="app">
       <header className="navbar">
         <div className="logo">
-          <div className="logo-icon">
-            <Scissors size={23} />
-          </div>
+          <div className="logo-icon"><Scissors size={23} /></div>
           <span>ClipSpark<span className="logo-version"> 2.0</span></span>
         </div>
-
         <div className="nav-right">
           <span className="pro-label">
             <Sparkles size={14} /> VIDEO STUDIO
@@ -263,24 +162,20 @@ export default function App() {
       <main className="main-content">
         <section className="hero">
           <div className="hero-tag">
-            <Zap size={15} /> YOUR VIDEO WORKSPACE
+            <Sparkles size={15} /> YOUR VIDEO WORKSPACE
           </div>
-
           <h1>
             Turn long videos into
             <span> viral shorts.</span>
           </h1>
-
-          <p>
-            Create multiple short videos from your uploaded MP4.
-          </p>
+          <p>Upload a video and create multiple short MP4 clips.</p>
         </section>
 
         <section className="workspace">
           <div className="section-heading">
             <div>
               <h2>Video source</h2>
-              <p>Upload a video to begin.</p>
+              <p>Choose a video to get started.</p>
             </div>
             <Film size={23} />
           </div>
@@ -288,18 +183,14 @@ export default function App() {
           <label className="upload-box">
             <input
               type="file"
-              accept="video/*"
+              accept="video/mp4,video/*"
               onChange={handleUpload}
               disabled={processing}
               hidden
             />
-
-            <div className="upload-icon">
-              <Upload size={30} />
-            </div>
-
+            <div className="upload-icon"><Upload size={30} /></div>
             <h3>Upload your video</h3>
-            <p>Select an MP4 or another supported video</p>
+            <p>Select an MP4 or another supported video.</p>
             <span className="upload-button">Choose video</span>
           </label>
 
@@ -309,118 +200,51 @@ export default function App() {
                 <Video size={20} />
                 <div>
                   <strong>{video.name}</strong>
-                  <p>Video selected</p>
+                  <p>{(video.size / (1024 * 1024)).toFixed(1)} MB</p>
                 </div>
               </div>
-
               <video
-                ref={videoRef}
                 className="video-preview"
-                src={video.preview}
+                src={preview}
                 controls
                 playsInline
-                onLoadedMetadata={event => {
-                  setDuration(event.currentTarget.duration);
-                  setStatus('Video ready!');
-                }}
               />
             </>
           )}
-
-          <div className="or-divider">
-            <span>LINK IMPORT COMING LATER</span>
-          </div>
-
-          <div className="link-input">
-            <Link size={19} />
-            <input
-              disabled
-              placeholder="Supported video links coming soon..."
-            />
-          </div>
         </section>
 
         <section className="settings-panel">
           <div className="section-heading">
             <div>
-              <h2>Video clipping settings</h2>
-              <p>Customize your clips.</p>
+              <h2>Server video engine</h2>
+              <p>Videos are processed on the ClipSpark server.</p>
             </div>
-            <Settings size={23} />
+            <MonitorPlay size={23} />
           </div>
 
-          <div className="settings-grid">
-            <div className="setting">
-              <label>Number of clips</label>
-              <select
-                value={clipCount}
-                onChange={e => setClipCount(e.target.value)}
-                disabled={processing}
-              >
-                <option value="2">2 clips</option>
-                <option value="3">3 clips</option>
-                <option value="5">5 clips</option>
-                <option value="10">10 clips</option>
-              </select>
-            </div>
-
-            <div className="setting">
-              <label>Clip duration</label>
-              <select
-                value={clipLength}
-                onChange={e => setClipLength(e.target.value)}
-                disabled={processing}
-              >
-                <option value="10">10 seconds</option>
-                <option value="15">15 seconds</option>
-                <option value="30">30 seconds</option>
-                <option value="60">60 seconds</option>
-              </select>
-            </div>
-
-            <div className="setting">
-              <label>Video format</label>
-              <select
-                value={format}
-                onChange={e => setFormat(e.target.value)}
-                disabled={processing}
-              >
-                <option value="9:16">9:16 Portrait</option>
-                <option value="16:9">16:9 Landscape</option>
-                <option value="1:1">1:1 Square</option>
-              </select>
-            </div>
+          <div className="empty-state">
+            <Sparkles size={30} />
+            <h3>Automatic clip generation</h3>
+            <p>
+              The current server configuration creates three clips
+              from evenly spaced sections of your video.
+            </p>
           </div>
-
-          <label className="toggle-setting">
-            <div>
-              <Captions size={20} />
-              <span>
-                <strong>Automatic captions</strong>
-                <small>Coming in a future update</small>
-              </span>
-            </div>
-
-            <input
-              type="checkbox"
-              checked={captions}
-              onChange={e => setCaptions(e.target.checked)}
-              disabled={processing}
-            />
-          </label>
 
           <button
             className="generate-button"
             onClick={handleGenerate}
-            disabled={processing}
+            disabled={processing || !video}
           >
-            <Sparkles size={20} />
+            {processing
+              ? <LoaderCircle size={20} />
+              : <Sparkles size={20} />}
             {processing ? 'Processing...' : 'Generate Shorts'}
           </button>
 
           <p className="status-text">{status}</p>
 
-          {processing && (
+          {(processing || progress > 0) && (
             <>
               <div style={{
                 height: 9,
@@ -439,9 +263,11 @@ export default function App() {
             </>
           )}
 
-          <p className="status-text">
-            Clips are created from evenly spaced sections, not AI-selected highlights.
-          </p>
+          {jobId && (
+            <p className="status-text">
+              Job ID: {jobId}
+            </p>
+          )}
         </section>
 
         <section className="results-panel">
@@ -471,7 +297,6 @@ export default function App() {
                   }}
                 >
                   <h3>Clip {index + 1}</h3>
-
                   <video
                     src={clip.url}
                     controls
@@ -481,9 +306,7 @@ export default function App() {
                       borderRadius: 10
                     }}
                   />
-
                   <p>{clip.name}</p>
-
                   <a
                     href={clip.url}
                     download={clip.name}
